@@ -1,0 +1,88 @@
+name: Update index.m3u8
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # cuba jalan tiap 5 minit (GitHub mungkin delay/tangguh)
+  workflow_dispatch:          # butang "Run workflow" di tab Actions
+
+permissions:
+  contents: write
+
+jobs:
+  grab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Playwright and capture mnctv index.m3u8
+        env:
+          TARGET_URL: "https://m.rctiplus.com/tv/mnctv"
+        run: |
+          set -e
+          npm init -y >/dev/null 2>&1
+          npm install playwright
+          npx playwright install --with-deps chromium
+
+          node -e '
+            const { chromium } = require("playwright");
+            const fs = require("fs");
+
+            (async () => {
+              const browser = await chromium.launch({ headless: true });
+              const context = await browser.newContext({
+                userAgent: "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+                viewport: { width: 412, height: 915 }
+              });
+              const page = await context.newPage();
+
+              const matches = [];
+              page.on("response", (res) => {
+                const url = res.url();
+                if (url.includes("poclive.rctiplus.id") && url.includes("mnctv") && url.includes(".m3u8")) {
+                  matches.push(url);
+                  console.log("MATCH:", res.status(), url);
+                }
+              });
+
+              await page.goto(process.env.TARGET_URL, { waitUntil: "domcontentloaded", timeout: 60000 });
+              await page.waitForTimeout(10000);
+              await page.mouse.click(206, 260).catch(() => {});
+              await page.waitForTimeout(90000);
+
+              await browser.close();
+
+              const found = matches[matches.length - 1];
+              if (!found) {
+                console.error("Tiada URL poclive mnctv .m3u8 ditangkap.");
+                process.exit(1);
+              }
+
+              const content = [
+                "#EXTM3U",
+                "#EXT-X-VERSION:3",
+                "#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=640000",
+                found,
+                ""
+              ].join("\n");
+
+              fs.writeFileSync("index.m3u8", content, "utf8");
+              console.log("Saved index.m3u8 with:", found);
+            })();
+          '
+
+      - name: Commit index.m3u8 if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.m3u8
+          if git diff --staged --quiet; then
+            echo "Tiada perubahan pada index.m3u8."
+          else
+            git commit -m "chore: update index.m3u8"
+            git push
+          fi
